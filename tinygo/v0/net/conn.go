@@ -81,7 +81,11 @@ func (c *TCPConn) Read(b []byte) (n int, err error) {
 // Write implements [net.Conn.Write].
 func (c *TCPConn) Write(b []byte) (n int, writeErr error) {
 	if err := c.rawConn.Write(func(fd uintptr) (done bool) {
-		n, writeErr = writeFD(fd, b)
+		// writeFD reports bytes sent before an EAGAIN, so resume after them;
+		// retrying from the start would send them twice.
+		var nn int
+		nn, writeErr = writeFD(fd, b[n:])
+		n += nn
 		if errors.Is(writeErr, syscall.EAGAIN) {
 			if wdl := c.writeDeadline; wdl.IsZero() || time.Now().Before(wdl) {
 				return false

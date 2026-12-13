@@ -43,8 +43,9 @@ func water_accept() (fd int32) {
 // emulate the behavior when no file descriptors are
 // ready and the timeout expires immediately.
 func poll_oneoff(_, _ unsafe.Pointer, nsubscriptions uint32, nevents unsafe.Pointer) uint32 {
-	// wait for a very short period to simulate the polling
-	time.Sleep(50 * time.Millisecond)
+	// wait for a very short period to simulate the polling. Keep it short:
+	// TCPConn.Write calls this each time the socket is full.
+	time.Sleep(time.Millisecond)
 	*(*uint32)(nevents) = nsubscriptions
 	return 0
 }
