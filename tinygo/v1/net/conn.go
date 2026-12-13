@@ -83,10 +83,28 @@ func (c *TCPConn) Write(b []byte) (n int, err error) {
 		if !errors.Is(err, syscall.EAGAIN) {
 			return n, err
 		}
-		if wdl := c.writeDeadline; !wdl.IsZero() && !time.Now().Before(wdl) {
+		wdl := c.writeDeadline
+		if !wdl.IsZero() && !time.Now().Before(wdl) {
 			return n, os.ErrDeadlineExceeded
 		}
+		// The send buffer is full. Wait until it has room again instead of
+		// retrying at once, which would keep the CPU busy until then.
+		waitWritable(uintptr(c.rawConn.fd), wdl)
 	}
+}
+
+// waitWritable waits in poll_oneoff until fd is writable or deadline has
+// passed. A zero deadline means no limit. Errors are ignored: the next write
+// reports them.
+func waitWritable(fd uintptr, deadline time.Time) {
+	timeout := int64(-1)
+	if !deadline.IsZero() {
+		if timeout = int64(time.Until(deadline)); timeout < 0 {
+			timeout = 0
+		}
+	}
+	fds := [1]pollFd{{fd: fd, events: EventFdWrite}}
+	_, _ = _poll(fds[:], timeout)
 }
 
 // Close implements [net.Conn.Close].

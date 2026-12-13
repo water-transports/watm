@@ -73,6 +73,7 @@ func _poll(fds []pollFd, maxTimeout int64) (nevents int32, err error) {
 	}
 
 	timeout := &subs[0]
+	timeout.userdata = clockUserdata
 	eventtype := timeout.u.eventtype()
 	*eventtype = eventtypeClock
 	clock := timeout.u.subscriptionClock()
@@ -80,9 +81,10 @@ func _poll(fds []pollFd, maxTimeout int64) (nevents int32, err error) {
 	clock.precision = 1e3
 
 	// construct the subscriptions
-	for _, fd := range fds {
+	for i, fd := range fds {
 		sub := subscription{}
-		sub.userdata = userdata(fd.fd)
+		// The index in fds, so that pollErrors can match each event to its fd.
+		sub.userdata = userdata(i)
 		subscription := sub.u.subscriptionFdReadwrite()
 		subscription.fd = int32(fd.fd)
 		if fd.events == EventFdRead {
@@ -113,6 +115,9 @@ func _poll(fds []pollFd, maxTimeout int64) (nevents int32, err error) {
 		return 0, nil
 	}
 
+	if cap(evts) < len(pollsubs) {
+		evts = make([]event, len(pollsubs))
+	}
 	evts = evts[:len(pollsubs)]
 	for i := range evts {
 		evts[i] = event{}
@@ -133,19 +138,36 @@ retry:
 		goto retry
 	}
 
-	// go through all events and see if any event.error is not ESUCCESS
-	lastEvtError := uint16(0)
-	for i, evt := range evts {
-		if evt.error != 0 {
-			fds[i].revents = evt.error
-			lastEvtError = evt.error
-		}
+	written := evts
+	if nevents >= 0 && int(nevents) < len(written) {
+		written = written[:nevents]
 	}
-	if lastEvtError != 0 {
+	if lastEvtError := pollErrors(fds, written); lastEvtError != 0 {
 		return int32(nevents), syscall.Errno(lastEvtError)
 	}
 
 	return int32(nevents), nil
+}
+
+// clockUserdata marks the clock subscription. Subscriptions for fds use their
+// index in fds instead.
+const clockUserdata = ^userdata(0)
+
+// pollErrors sets the revents of each fd whose event in evts has an error, and
+// returns the last error, or 0 if there is none.
+//
+// It matches events to fds by userdata, not by position: poll_oneoff writes
+// events only for the subscriptions that triggered, in any order, and with a
+// timeout the clock subscription comes first in subs.
+func pollErrors(fds []pollFd, evts []event) (lastEvtError uint16) {
+	for _, evt := range evts {
+		if evt.error == 0 || evt.userdata >= userdata(len(fds)) {
+			continue // no error, or the clock subscription
+		}
+		fds[evt.userdata].revents = evt.error
+		lastEvtError = evt.error
+	}
+	return lastEvtError
 }
 
 // Poll waits for any of conns to become ready for its entry in events.
